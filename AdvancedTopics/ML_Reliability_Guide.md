@@ -1,361 +1,118 @@
-# Machine Learning Enhanced Reliability Evaluation - Code Guide
+# Machine Learning Enhanced Power System Reliability Assessment — Code Guide
 
-This guide accompanies the **MachineLearning.tex** lecture slides and provides hands-on Julia implementations of the key methodologies.
+This guide accompanies **`MachineLearning.tex`** in the *Electric Power System Reliability Assessment* course (Xi'an Jiaotong University) and maps all three methodological pillars directly to the companion Julia suite.
 
-## 📚 Overview
+## Overview of the Three Pillars
 
-The code demonstrates the integrated framework from Lin & Shang (IEEE TPWRS 2021), combining:
-1. **DBBN** (Dynamic Bayesian Belief Network) for renewable forecasting
-2. **PHM** (Proportional Hazard Model) for aging-aware failures
-3. **RH-UC** (Rolling-Horizon Unit Commitment) for operational decisions
-4. **Sequential MCS** (Monte Carlo Simulation) for reliability assessment
+Modern power system reliability assessment extends Billinton & Li's HL1/HL2/MCS foundations along three complementary ML-enabled directions:
 
-## 🎯 Learning Objectives
+| Pillar | Reliability Bottleneck | ML / Statistical Method | Companion Julia File |
+|---|---|---|---|
+| **Pillar I** | $10^5$–$10^6$ HL2 DC-OPF LP evaluations in Non-Sequential MCS | Multi-task MLP OPF Surrogate + **Two-Stage Hybrid Screening** with uncertainty margin $\tau$ | `ML_OPF_Surrogate_and_IS.jl` |
+| **Pillar II** | $O(1/\sqrt{N \cdot \text{LOLP}})$ rare-event CoV explosion in MCS | **Cross-Entropy Optimal Importance Sampling (CE-IS)** with analytical Bernoulli tilting & likelihood ratio $W(x)$ | `ML_OPF_Surrogate_and_IS.jl` |
+| **Pillar III** | Coupled non-parametric renewables, stress-accelerated aging, & chronological UC | **DBBN + Weibull PHM + Outage-Aware RH-UC + Double-Layer ESS** in Sequential MCS (Lin & Shang, IEEE TPWRS 2021) | `ML_Reliability_Examples.jl` |
+| **Tutorial** | Guided onboarding across all 3 pillars | 6 self-contained mini-experiments (inverse-CDF, PHM, coupling, RH-UC, CoV, CE-IS) | `ML_Tutorial_StepByStep.jl` |
 
-After working through this code, you should be able to:
-- [ ] Implement inverse transform sampling for DBBN-based renewable generation
-- [ ] Calculate hazard rates and failure probabilities using PHM
-- [ ] Understand the coupling between UC dispatch and component aging
-- [ ] Set up and solve a rolling-horizon optimization problem
-- [ ] Run Sequential Monte Carlo with convergence monitoring
-- [ ] Interpret reliability indices (LOLP, EENS) in context
+---
 
-## 🚀 Getting Started
+## Prerequisites & Setup
 
-### Prerequisites
+Tested with **Julia 1.9 / 1.10+**. Install dependencies once:
 
-Install required Julia packages:
 ```julia
 using Pkg
-Pkg.add(["Random", "Distributions", "Statistics", "JuMP", "HiGHS", "Plots"])
+Pkg.add(["JuMP", "HiGHS", "LinearAlgebra", "Random", "Statistics", "Distributions", "Printf", "Plots"])
 ```
-
-### Running the Code
-
-**Option 1: Full demonstration**
-```julia
-include("ML_Reliability_Examples.jl")
-```
-
-**Option 2: Interactive exploration**
-```julia
-include("ML_Reliability_Examples.jl")
-
-# Example: Sample from DBBN
-dist = create_example_wind_distribution(14)  # 2 PM
-samples = [sample_renewable(dist) for _ in 1:1000]
-using Plots
-histogram(samples, bins=20, xlabel="Wind Power (MW)", ylabel="Frequency", title="DBBN Samples at Hour 14")
-```
-
-## 📖 Code Structure and Lecture Connections
-
-### Part 1: DBBN for Renewables (Lecture Section 1)
-
-**Corresponds to slides:**
-- Frame 1.1: "The Renewable Prediction Challenge"
-- Frame 1.2: "Why DBBN?"
-- Frame 3.2: "Sampling Renewable Generation from DBBN"
-
-**Key functions:**
-```julia
-# Create time-dependent wind distribution (simulates trained DBBN output)
-dist = create_example_wind_distribution(hour)
-
-# Sample using inverse transform (Algorithm from slide 3.2)
-wind_power = sample_renewable(dist)
-```
-
-**Mathematical connection:**
-The code implements the inverse transform sampling from slides:
-```
-1. Build CDF: P(t,v) = Σᵢ₌₀ᵛ p(t,i)
-2. Sample u ~ Uniform(0,1)
-3. Find vᵢ: u ∈ [P(t,vᵢ), P(t,vᵢ₊₁)]
-```
-
-**Exercise:**
-Modify `create_example_wind_distribution()` to include solar generation with different diurnal patterns (high at noon, zero at night).
 
 ---
 
-### Part 2: Proportional Hazard Model (Lecture Section 2)
+## Pillar I: HL2 OPF Surrogate & Two-Stage Hybrid State Screening
 
-**Corresponds to slides:**
-- Frame 2.1: "Beyond Constant Failure Rates"
-- Frame 2.3: "PHM Hazard Function Formulation"
-- Frame 2.4: "From Hazard to Outage Probability"
+**File:** `ML_OPF_Surrogate_and_IS.jl` (Sections 1–3)
 
-**Key functions:**
-```julia
-# Define PHM parameters (from slide 2.3)
-phm = PHMParameters(
-    a = 8760.0,   # Scale (hours)
-    b = 1.2,      # Shape (aging effect)
-    γ₁ = 0.5,     # Temperature sensitivity
-    γ₂ = 2.0      # Loading sensitivity
-)
+### 6-Bus, 8-Generator, 9-Line RBTS-Inspired Test System
+- **Installed Capacity:** 240 MW across Bus 1 (G1–G3: 40, 40, 30 MW) and Bus 2 (G4–G8: 40, 30, 20, 20, 20 MW).
+- **Peak Bus Loads:** $[0, 20, 85, 40, 20, 20]$ MW (total 185 MW), scaled by truncated normal load factor $L \sim \mathcal{N}(0.90, 0.07^2)$ on $[0.70, 1.08]$.
+- **Network:** 9 lines including parallel corridors (1–3, 2–4) and the single radial feeder L9 (Bus 5–6, FOR = 0.0020).
+- **Reference Exact DC-OPF MCS ($N = 100{,}000$):** $\text{LOLP} = 0.00593 \pm 0.00024$, $\text{EENS} = 706.72 \pm 34.56\text{ MWh/yr}$.
 
-# Compute hazard rate (slide 2.3 equation)
-h = compute_hazard_rate(phm, t=1000.0, temp_category=1, loading_rate=0.8)
+### Key Functions
+- `build_rbts_6bus_system()` — Constructs the exact 6-bus `CompositeSystem`.
+- `solve_dc_opf_min_shed(sys, x_state, load_factor)` — Exact JuMP/HiGHS DC-OPF minimum load-shedding LP (Billinton & Li 1994, Ch. 6).
+- `generate_outage_enriched_training_set(sys, rng; n_per_tier=1000)` — Samples across $1\times, 4\times, 8\times, 14\times$ base FOR tiers so the MLP sees rich boundary/failure coverage.
+- `init_mlp`, `forward_mlp`, `train_mlp!` — Pure-Julia `LinearAlgebra` 19→48→24→2 MLP (classification logit + softplus DNS regression) trained with analytical backpropagation and Adam.
+- `evaluate_hybrid_screening(probs, dns_pred, dns_exact, tau; mode)` — Implements both:
+  - **Mode A (`:safe_filter`, recommended):** Invoke exact DC-OPF LP whenever $\hat{p}(x) \ge 0.5 - \tau$; skip LP only for confidently safe states ($\hat{p}(x) < 0.5 - \tau$). Guarantees **zero false positives** and exact DNS on all verified failures.
+  - **Mode B (`:uncertainty_band`):** Invoke exact LP only inside $|\hat{p}(x) - 0.5| < \tau$; use $\widehat{\text{DNS}}(x)$ for confident failure states.
 
-# Update failure probability recursively (slide 2.4)
-F_new = update_outage_probability(F_prev, phm, t, temp, loading)
-```
-
-**Mathematical connection:**
-Implements the hazard function from slide 2.3:
-```
-h(t, Z(t)) = a^(-b) * b * t^(b-1) * exp(γ₁*Z₁(t) + γ₂*Z₂(t)²)
-```
-
-And the recursive formula from slide 2.4:
-```
-F(t) = 1 - exp(-∫h(x,Z)dx) + F(t-1)*exp(-∫h(x,Z)dx)
-```
-
-**Exercise:**
-Run `demonstrate_phm_effect()` and observe how loading and temperature affect failure rates. Create a heatmap showing hazard rate as a function of loading (x-axis) and temperature (y-axis).
+### Verified Benchmark Summary ($N_{\text{test}} = 100{,}000$, $N_{\text{train}} = 4{,}000$)
+- Pure MLP (`0` test LPs) achieves **99.91% accuracy**, yet still suffers **+10.62% LOLP bias** due to rare-event false positives.
+- Mode A Hybrid Screening at $\tau = 0.45$ requires only **737 online LP solves (0.74%, 135.7× online reduction; 21.1× total including training)** while achieving **-0.67% LOLP error** and **-0.09% EENS error** (`706.12` vs `706.72 MWh/yr`).
 
 ---
 
-### Part 3: Rolling-Horizon Unit Commitment (Lecture Section 4)
+## Pillar II: Cross-Entropy Optimal Importance Sampling (CE-IS)
 
-**Corresponds to slides:**
-- Frame 4.1: "The Operational Decision Challenge"
-- Frame 4.2: "Rolling-Horizon Concept"
-- Frame 4.3: "RH-UC Control Loop Algorithm"
-- Frame 4.4: "Outage-Aware UC Constraint Modifications"
+**File:** `ML_OPF_Surrogate_and_IS.jl` (Section 4)
 
-**Key functions:**
-```julia
-generation, load_shed, obj = solve_simplified_uc(
-    generators,
-    load_window,      # Load over [t, t+m]
-    renewable_window, # Renewable forecast
-    outage_states,    # Which generators failed
-    horizon_length
-)
-```
+### Mathematical Pipeline
+1. **Zero-variance target density:** $q^*(x) = \mathbb{I}(H(x) > 0)\,p(x) / \text{LOLP}$.
+2. **Closed-form KL-minimization update** (Rubinstein & Kroese 2004, Eq. 3.16; Gonzalez-Fernandez et al. 2013, Eq. 13):
+   $$\tilde{u}_i^{(k+1)} = \frac{\sum_{s=1}^{N_{\text{pre}}} \mathbb{I}(H(x^{(s)}) > 0)\, W(x^{(s)}; u, \tilde{u}^{(k)})\, (1 - x_i^{(s)})}{\sum_{s=1}^{N_{\text{pre}}} \mathbb{I}(H(x^{(s)}) > 0)\, W(x^{(s)}; u, \tilde{u}^{(k)})}$$
+   with target event threshold strictly clamped at $\gamma^* = 10^{-4}\text{ MW}$ to prevent weight degeneracy across multimodal failure modes (generation deficits vs. radial line L9).
+3. **Likelihood-ratio weight:**
+   $$W(x; u, \tilde{u}) = \prod_{i=1}^{m} \left(\frac{u_i}{\tilde{u}_i}\right)^{1-x_i}\left(\frac{1-u_i}{1-\tilde{u}_i}\right)^{x_i}$$
 
-**Mathematical connection:**
-Solves the optimization problem from slides:
-```
-Minimize: Σ(cost * generation) + penalty * load_shedding
-
-Subject to:
-- Power balance: Σ generation + renewables = load - shedding
-- Generator limits (adjusted for outages, slide 4.4)
-- Ramp rates (relaxed if failed, slide 4.4)
-```
-
-**Note:** The code uses a LINEAR relaxation for educational clarity. A full MILP implementation would include binary commitment variables u_{g,t}.
-
-**Exercise:**
-Modify `solve_simplified_uc()` to add binary on/off variables and minimum up/down time constraints. Compare results with the linear relaxation.
+### Key Functions & Verified Results
+- `likelihood_ratio_bernoulli(x_state, u_base, u_tilde)` — Log-space stable weight computation.
+- `run_cross_entropy_is(sys, rng; n_pre=1000, n_iter=4, n_main=10000, alpha=0.70)` — Automatically discovers the critical bottlenecks: 40 MW units G1/G2/G4 tilted $11\times$–$13\times$ and radial feeder L9 tilted **$158\times$** ($\tilde{u}_{L9}^* \approx 0.316 \approx P(x_{L9}=0 \mid H > 0)$).
+- **Variance Reduction:** Achieves **10.6× VRF for LOLP** and **24.7× VRF for EENS**, reaching LOLP $\text{CoV} \le 0.05$ in **3,100 main samples** versus **67,800 samples** for Standard MCS (**21.9× fewer main samples**).
 
 ---
 
-### Part 4: Sequential Monte Carlo Framework (Lecture Section 6)
+## Pillar III: DBBN + Weibull PHM + Outage-Aware RH-UC in Sequential MCS
 
-**Corresponds to slides:**
-- Frame 6.1: "Recall: Sequential MCS from Earlier Lectures"
-- Frame 6.2: "Anatomy of One SMC Scenario"
-- Frame 6.3: "Reliability Indices"
-- Frame 6.4: "Convergence Criterion: Coefficient of Variation"
+**File:** `ML_Reliability_Examples.jl`
 
-**Key functions:**
-```julia
-# Simulate one complete year (implements algorithm from slide 7.1)
-indices = simulate_one_scenario(generators, load_profile, T, phm_params)
+### Unified 3-Unit Thermal + Storage Benchmark (Aligned with Slides)
+| Unit | $P_{\max}$ (MW) | $P_{\min}$ (MW) | Ramp (MW/h) | $TU/TD$ (h) | $C_{\text{fix}}$ (\$/h) | $C_{\text{start}}$ (\$) | $C_{\text{var}}$ (\$/MWh) | PHM $a$ (h) |
+|---|---|---|---|---|---|---|---|---|
+| G1 (Coal) | 600 | 150 | 200 | 8 | 400 | 5000 | 25 | 5000 |
+| G2 (Gas Interm.) | 350 | 50 | 100 | 4 | 200 | 2000 | 45 | 4000 |
+| G3 (Gas Peaking) | 200 | 20 | 60 | 1 | 100 | 500 | 75 | 3000 |
 
-# Run multiple scenarios until convergence (slide 6.4)
-results = run_sequential_monte_carlo(
-    generators, load_profile, T, phm_params,
-    cv_target = 0.05  # Stop when CV ≤ 5%
-)
-```
+- **ESS:** $E_{\text{cap}} = 300\text{ MWh}$, $P_c^{\max} = P_d^{\max} = 60\text{ MW}$, $\eta_c = \eta_d = 0.95$, $\text{SOC} \in [0.10, 0.90]$, tracking tolerance $\alpha = 0.20$.
+- **PHM Hazard Formula:** $h(t, Z) = a^{-b} b t^{b-1} \exp(\gamma_1 Z_1 + \gamma_2 Z_2^2)$ with $b = 3.0$, $\gamma_1 = 0.5$, $\gamma_2 = 1.0$. For G1 at $t = 1000\text{ h}$, baseline $h_0 = 2.40 \times 10^{-5}\text{ h}^{-1}$, rising to $1.61 \times 10^{-4}\text{ h}^{-1}$ ($6.70\times$) under severe stress ($Z_1=2, Z_2=0.95$).
 
-**Mathematical connection:**
-Implements the convergence criterion from slide 6.4:
-```
-CV = σ / (μ√n) where σ = std(LOLP samples), μ = mean(LOLP)
-```
-
-Computes reliability indices from slide 6.3:
-```
-LOLP = (# hours with load shedding) / T
-EENS = Σ load_shedding_t (MWh/year)
-```
-
-**Exercise:**
-Vary the `cv_target` from 0.01 to 0.10 and observe the trade-off between accuracy and computational time. Plot CV vs. number of scenarios.
+### Key Functions
+- `train_dbbn`, `sample_dbbn`, `twist_dbbn`, `sample_dbbn_with_likelihood` — Markov DBBN MLE training, sampling, and exponential tilting.
+- `compute_hazard_rate`, `update_outage_probability` — Weibull PHM hazard and recursive failure probability $F(t) = 1 - R(t\mid t-1)(1 - F(t-1))$.
+- `solve_day_ahead_soc_reference` — Upper-layer 24h cyclic storage dispatch generating `soc_ref`.
+- `solve_rh_uc_milp`, `solve_rh_uc_linear`, `solve_rh_uc` — Outage-aware MILP (with Big-$M$ relaxed ramp-down & outage-relaxed minimum up-time) and linear relaxation modes, both returning `(p_opt, u_opt, soc_opt, shed_opt)`.
 
 ---
 
-### Part 5: Integrated Example (Complete Framework)
+## Hands-On Julia Exercises
 
-**Corresponds to slide:**
-- Frame 7.1: "Complete Algorithm (Integrated Framework)"
-- Frame 7.2: "Key Methodological Couplings"
-
-**Key function:**
-```julia
-results = run_example_case_study()
-```
-
-This demonstrates the **four critical coupling loops** from slide 7.2:
-1. **DBBN → UC:** Renewable samples → UC boundary conditions
-2. **UC → PHM:** Dispatch → loading → updated failure probability
-3. **PHM → UC:** Failures → constrained UC problem
-4. **Rolling Horizon → Reliability:** Adaptive decisions reduce forecast error
-
-## 🔬 Experimental Exercises
-
-### Exercise 1: Impact of Renewable Penetration
-Modify the case study to include more wind capacity (add a 4th generator with zero cost but intermittent output). Observe how LOLP and EENS change.
-
-```julia
-# Add to run_example_case_study()
-generators = [
-    Generator(1, 50.0, 200.0, 30.0, 50.0, 50.0, 4, 4),
-    Generator(2, 30.0, 150.0, 40.0, 40.0, 40.0, 2, 2),
-    Generator(3, 20.0, 100.0, 50.0, 30.0, 30.0, 1, 1),
-    Generator(4, 0.0, 150.0, 0.0, 150.0, 150.0, 0, 0),  # Wind (variable)
-]
-```
-
-### Exercise 2: PHM Parameter Sensitivity
-Create a sensitivity analysis showing how γ₂ (loading sensitivity) affects:
-- Average failure frequency
-- Correlation between high-load hours and failures
-
-```julia
-function sensitivity_analysis()
-    γ₂_values = [0.5, 1.0, 1.5, 2.0, 2.5]
-    results = []
-
-    for γ₂ in γ₂_values
-        phm_params = [PHMParameters(8760.0, 1.2, 0.5, γ₂) for _ in 1:3]
-        result = run_sequential_monte_carlo(..., max_scenarios=100)
-        push!(results, result)
-    end
-
-    # Plot EENS vs γ₂
-end
-```
-
-### Exercise 3: Rolling-Horizon Length Study
-Compare system performance with different horizon lengths m = {1, 3, 6, 12, 24}:
-- m=1: Myopic (high EENS due to commitment inflexibility)
-- m=24: Full day-ahead (may be overconfident in forecasts)
-- m=6: Sweet spot (paper's choice)
-
-### Exercise 4: Comparison with Traditional MCS
-Implement a traditional Sequential MCS with:
-- Fixed failure rates (no PHM)
-- Deterministic renewable forecast (no DBBN)
-- Day-ahead UC (no rolling horizon)
-
-Compare LOLP and EENS with the ML-enhanced framework.
-
-## 📊 Understanding the Output
-
-### Convergence Plot
-The code generates `reliability_convergence.png` showing:
-- **Top panel:** LOLP convergence - should stabilize as scenarios increase
-- **Middle panel:** EENS convergence - larger variance than LOLP
-- **Bottom panel:** CV metric - should decrease below 5% target
-
-### Key Observations to Note:
-1. **DBBN effect:** Wind samples vary by hour (check histogram at different times)
-2. **PHM effect:** Failures cluster during high-load periods (stress-dependent)
-3. **RH-UC effect:** Load shedding is minimized by looking ahead m hours
-4. **Convergence:** Typically needs 100-500 scenarios for CV < 5%
-
-## 🔗 Connection to Other Course Materials
-
-### Builds on Previous Lectures:
-- **HL1 (Generating Adequacy):** Still assessing capacity adequacy, but with time-varying renewables
-- **HL2 (Composite System):** Could extend to include transmission constraints in UC
-- **Sequential MCS:** Extends basic framework with ML and dynamic failure rates
-- **Markov Models:** PHM generalizes constant-rate exponential failures
-
-### Key Differences from Traditional Methods:
-| Aspect | Traditional | This Framework |
-|--------|-------------|----------------|
-| Renewables | Deterministic/Gaussian | DBBN (non-parametric) |
-| Failures | λ = constant | PHM (stress-dependent) |
-| Operations | Day-ahead UC | Rolling-horizon |
-| Coupling | One-way | Bidirectional feedback |
-
-## 🐛 Troubleshooting
-
-**Issue:** "HiGHS solver not found"
-```julia
-Pkg.add("HiGHS")
-```
-
-**Issue:** UC optimization infeasible
-- Check that total generation capacity > peak load
-- Verify outage states don't remove too much capacity
-- Increase generator ramp rates if needed
-
-**Issue:** CV not converging
-- Increase `max_scenarios` (try 500-1000)
-- Relax `cv_target` to 0.10 for initial testing
-- Check that EENS > 0 (system must have some risk)
-
-**Issue:** Slow performance
-- Reduce T (simulate 1 month instead of 1 year)
-- Reduce horizon_length to 3 instead of 6
-- Use fewer generators (3 is minimum for interesting behavior)
-
-## 📚 Further Reading
-
-1. **Original paper:** Lin & Shang, "Reliability Evaluation on a Joint Machine Learning and Optimization Framework," IEEE TPWRS, 2021
-2. **DBBN:** Murphy, "Dynamic Bayesian Networks"
-3. **PHM:** Cox, "Regression Models and Life-Tables"
-4. **UC:** Padhy, "Unit Commitment - A Bibliographical Survey"
-5. **MCS in Power Systems:** Billinton & Li, "Reliability Assessment of Electric Power Systems Using Monte Carlo Methods"
-
-## 💡 Tips for Learning
-
-1. **Start simple:** Run `demonstrate_phm_effect()` first to understand one component
-2. **Visualize:** Create plots for each component before integrating
-3. **Compare:** Run with/without each feature to see its impact
-4. **Experiment:** Change parameters and observe sensitivity
-5. **Debug:** Add print statements to `simulate_one_scenario()` to see hourly evolution
-6. **Extend:** Implement the optional storage model from Section 5
-
-## ✅ Validation Checklist
-
-Your implementation is working correctly if:
-- [ ] DBBN samples match the expected distribution (histogram test)
-- [ ] PHM hazard rate increases with loading and temperature
-- [ ] UC respects generation limits and outage constraints
-- [ ] Load shedding only occurs when capacity is insufficient
-- [ ] CV decreases as more scenarios are simulated
-- [ ] LOLP is between 0.001 and 0.1 for a reasonable test system
-- [ ] EENS increases with more frequent/longer failures
-
-## 🎓 Assessment Questions
-
-Test your understanding:
-
-1. Why does DBBN output discrete distributions rather than parametric (Gaussian)?
-2. How does the Z₂² term in PHM emphasize overloading effects?
-3. What happens if the rolling horizon m=1 (pure real-time)?
-4. Why is CV based on LOLP rather than EENS for convergence?
-5. Identify the feedback loop: How does UC dispatch affect future failures?
-
-Answers are in the lecture slides (Sections 1.1, 2.3, 4.1, 6.4, and 7.2 respectively).
+1. **Hybrid Screening Margin Trade-Off (Pillar I):** In `ML_OPF_Surrogate_and_IS.jl`, sweep $\tau \in \{0.0, 0.15, 0.30, 0.40, 0.45, 0.48\}$ under both `:safe_filter` and `:uncertainty_band`. Plot online LP call rate vs. $|\text{EENS relative error}|$ and explain why `:safe_filter` eliminates false-positive LOLP bias.
+2. **CE-IS Multimodal Robustness (Pillar II):** Modify `build_rbts_6bus_system()` to add a second parallel line between Bus 5 and Bus 6 (eliminating the radial bottleneck). Re-run `run_cross_entropy_is` and compare the learned $\tilde{u}_{L9}^*$, LOLP, and VRF before and after grid reinforcement.
+3. **PHM Stress Sensitivity (Pillar III):** In `ML_Reliability_Examples.jl`, toggle `use_phm = false` vs. `use_phm = true` and vary $\gamma_2 \in \{0.5, 1.0, 1.5, 2.0\}$. Quantify how thermal loading coupling increases outages/scenario and EENS.
+4. **Rolling-Horizon Window Study (Pillar III):** Run `run_reliability_evaluation(m_roll = m)` for $m \in \{1, 3, 6, 12\}$ and compare hourly LOLP, EENS, and MILP runtime.
 
 ---
 
-**Happy learning!** 🚀
+## Troubleshooting
 
-For questions or issues, refer to:
-- Lecture slides: `MachineLearning.tex`
-- Course materials: Other reliability assessment lectures
-- Julia documentation: https://docs.julialang.org
+- **Slow MILP execution in Pillar III:** Set `use_milp = false` for rapid exploration, or reduce `max_samples = 50` during debugging before running full 200-scenario MILP sweeps.
+- **Plots not showing in headless terminals:** All scripts save PNG figures directly (`hl2_surrogate_and_ce_is.png`, `reliability_convergence.png`, `step1_dbbn_samples.png`, `step2_phm_loading.png`, `step5_convergence.png`). Set `ENV["GKSwstype"] = "100"` if running on a headless server.
+
+---
+
+## Key References
+
+1. Billinton, R., & Li, W. (1994). *Reliability Assessment of Electric Power Systems Using Monte Carlo Methods*. Springer.
+2. Billinton, R., et al. (1989). "A reliability test system for educational purposes—Basic data." *IEEE TPWRS*, 4(3), 1238–1244.
+3. Rubinstein, R. Y., & Kroese, D. P. (2004). *The Cross-Entropy Method*. Springer.
+4. Gonzalez-Fernandez, R. A., et al. (2013). "Composite systems reliability evaluation based on Monte Carlo simulation and cross-entropy methods." *IEEE TPWRS*, 28(2), 1880–1888.
+5. Lin, Y., & Shang, C. (2021). "Reliability evaluation on a joint machine learning and optimization framework." *IEEE TPWRS*, 36(4), 3421–3434.
+6. Bugaje, A.-A. B., Cremer, J. L., & Strbac, G. (2023). "Split-based sequential sampling for real-time security assessment." *Int. J. Electr. Power Energy Syst.*, 145, 108627.
